@@ -35,6 +35,13 @@ Tools are maintained and documented. Experiments are exploratory and may break. 
 |---|---|---|
 | [excaliplant](https://github.com/grethel-labs/excaliplant) | Render PlantUML as editable, hand-drawn Excalidraw diagrams, SVG, and PNG. Pure JavaScript, no Java or server required. | Tool |
 | [opstend](https://github.com/grethel-labs/opstend) | OpsTend hardens Linux hosts, deploys isolated apps, and keeps watch after deployment. By Grethel Labs. | Tool |
+| [advisories](https://github.com/grethel-labs/advisories) | Vulnerability lookup as a service: an OSV-compatible API over a local mirror, with CISA KEV and EPSS. By Grethel Labs. | Tool |
+| [directory](https://github.com/grethel-labs/directory) | Configuration, OpsTend adapter and tests for running FreeIPA as the directory of a fleet; today a scaffold with a service contract and an example validator. By Grethel Labs. | Tool |
+| [gateway](https://github.com/grethel-labs/gateway) | Configuration, OpsTend adapter and tests for running NetBird as the remote-access service of a fleet; today a scaffold and the network contract for OpsTend hosts behind a foreign VPN. By Grethel Labs. | Tool |
+| [identity](https://github.com/grethel-labs/identity) | Configuration, OpsTend adapter and tests for running authentik as the login service of a fleet; today a scaffold with a service contract and an example validator. By Grethel Labs. | Tool |
+| [inference](https://github.com/grethel-labs/inference) | Local model API for the fleet: llama.cpp behind an OpenAI-compatible API, fast, models easy to switch, sealed in. By Grethel Labs. | Tool |
+| [storage](https://github.com/grethel-labs/storage) | Capacity planner and design documents for a shared storage service of a fleet run by OpsTend; the planner is tested, nothing is deployed. By Grethel Labs. | Tool |
+| [workstation](https://github.com/grethel-labs/workstation) | Configuration, OpsTend adapter and tests for running Linux workstation VMs with desktop streaming in a fleet; today a scaffold with a service contract and an example validator. By Grethel Labs. | Tool |
 
 <details>
 <summary>Lab map</summary>
