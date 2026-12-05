@@ -1,0 +1,25 @@
+@startuml
+rectangle "OpsTend" as ops {
+  rectangle "AI model" as s_ai
+  rectangle "Vulnerability data" as s_vuln
+  rectangle "Remote access (VPN)" as s_vpn
+  rectangle "Users and sign-in" as s_id
+  rectangle "Certificates and DNS" as s_cert
+  rectangle "Shared storage" as s_store
+  rectangle "Applications\n(no slot)" as s_apps
+}
+component "inference\n1.0.0" as inference
+component "advisories\n1.0.0" as advisories
+component "gateway\nnetwork contract" as gateway
+component "identity\nscaffold" as identity
+component "directory\nscaffold" as directory
+component "storage\ncapacity planner" as storage
+component "workstation\nscaffold" as workstation
+inference --> s_ai : adapter in OpsTend's catalog
+advisories --> s_vuln : adapter in OpsTend's catalog
+gateway ..> s_vpn : no adapter
+identity ..> s_id : no adapter
+directory ..> s_cert : no adapter
+storage ..> s_store : no adapter
+workstation ..> s_apps : no adapter
+@enduml
