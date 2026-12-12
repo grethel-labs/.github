@@ -1,8 +1,8 @@
 name: Release plan
 description: >-
-  Decide from the Conventional Commits since the last release tag (and the labels of
-  the merged pull request) whether this push to main makes a release, and which
-  version. Needs a checkout with full history and tags (fetch-depth 0).
+  Decide from the Conventional Commits since the last release tag and the labels of
+  the pull requests merged since then whether this push to main makes a release, and
+  which version. Needs a checkout with full history and tags (fetch-depth 0).
 
 inputs:
   tag-prefix:
@@ -13,11 +13,11 @@ inputs:
     default: 0.1.0
   labels:
     description: >-
-      JSON list of labels to use instead of the merged pull request's (for a dry run).
-      Empty: on a push, the labels of the pull request that brought the commit.
+      JSON list of labels to use for this commit instead of its pull request's (for a
+      manual run). The labels of the other merges since the last release are always read.
     default: ""
   token:
-    description: Token to read the pull request of the pushed commit.
+    description: Token to read the pull requests of the merged commits.
     default: ${{ github.token }}
 
 outputs:
@@ -59,29 +59,42 @@ runs:
         GIVEN_LABELS: ${{ inputs.labels }}
         TAG_PREFIX: ${{ inputs.tag-prefix }}
         FIRST_VERSION: ${{ inputs.first-version }}
-        EVENT: ${{ github.event_name }}
         REPO: ${{ github.repository }}
-        SHA: ${{ github.sha }}
       run: |
         set -euo pipefail
         if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
           echo "::error title=Release plan::The checkout is shallow. Use actions/checkout with fetch-depth: 0."
           exit 1
         fi
-        labels='[]'
-        if [ -n "$GIVEN_LABELS" ]; then
-          labels="$GIVEN_LABELS"
-        elif [ "$EVENT" = push ]; then
-          if ! labels="$(gh api "repos/${REPO}/commits/${SHA}/pulls" \
-                --jq '[.[] | select(.merged_at != null) | .labels[].name]')"; then
-            echo "::warning title=Release plan::Could not read the pull request of ${SHA}; deciding from the commits alone."
-            labels='[]'
-          fi
+        plan=( python3 -I "${GITHUB_ACTION_PATH}/plan.py" --repo-dir . --tag-prefix "$TAG_PREFIX" )
+        # The labels of every pull request merged since the last release: each counts
+        # for its own changes, also when GitHub cancelled the release run of its merge.
+        mapfile -t merged < <("${plan[@]}" --list-merges)
+        if [ "${#merged[@]}" -gt 100 ]; then
+          echo "::warning title=Release plan::${#merged[@]} merges since the last release; labels are read for the newest 100."
+          merged=( "${merged[@]:0:100}" )
         fi
-        echo "Labels of the merged pull request: ${labels}"
-        python3 -I "${GITHUB_ACTION_PATH}/plan.py" --repo-dir . \
-          --tag-prefix "$TAG_PREFIX" --first-version "$FIRST_VERSION" \
-          --labels "$labels" --out-dir "${RUNNER_TEMP}/release-plan" > "${RUNNER_TEMP}/release-plan.json"
+        pairs="${RUNNER_TEMP}/release-plan-labels.tsv"
+        : > "$pairs"
+        for sha in "${merged[@]}"; do
+          if found="$(gh api "repos/${REPO}/commits/${sha}/pulls" \
+                --jq '[.[] | select(.merged_at != null) | .labels[].name] | @json')"; then
+            printf '%s\t%s\n' "$sha" "${found:-[]}" >> "$pairs"
+            echo "${sha:0:7}: ${found:-[]}"
+          else
+            echo "::warning title=Release plan::Could not read the pull request of ${sha}; its commits decide alone."
+          fi
+        done
+        commit_labels="$(python3 -I -c 'import json, sys
+        rows = (line.rstrip("\n").split("\t", 1) for line in open(sys.argv[1]) if line.strip())
+        print(json.dumps({sha: json.loads(labels) for sha, labels in rows}))' "$pairs")"
+        extra=()
+        if [ -n "$GIVEN_LABELS" ]; then
+          extra=( --labels "$GIVEN_LABELS" )
+          echo "Labels for this commit, given: ${GIVEN_LABELS}"
+        fi
+        "${plan[@]}" --first-version "$FIRST_VERSION" --commit-labels "$commit_labels" \
+          "${extra[@]}" --out-dir "${RUNNER_TEMP}/release-plan" > "${RUNNER_TEMP}/release-plan.json"
         python3 -I - "${RUNNER_TEMP}/release-plan.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
         import json, sys
         r = json.load(open(sys.argv[1]))

@@ -48,12 +48,14 @@ class PlanTest(unittest.TestCase):
         self.out = Path(self.tmp.name) / "out"
 
     def plan(self, labels: list[str] | None = None, prefix: str = "v",
-             first: str = "0.1.0") -> dict:
+             first: str = "0.1.0", commit_labels: dict[str, list[str]] | None = None) -> dict:
         args = [sys.executable, str(PLAN), "--repo-dir", str(self.repo.path),
                 "--tag-prefix", prefix, "--first-version", first,
                 "--out-dir", str(self.out)]
         if labels is not None:
             args += ["--labels", json.dumps(labels)]
+        if commit_labels is not None:
+            args += ["--commit-labels", json.dumps(commit_labels)]
         result = subprocess.run(args, check=True, capture_output=True, text=True,
                                 env={**os.environ, "GITHUB_OUTPUT": ""})
         return json.loads(result.stdout)
@@ -211,6 +213,80 @@ class Labels(PlanTest):
         self.repo.commit("fix: x")
         result = self.plan(None)
         self.assertEqual(result["version"], "1.2.4")
+
+
+class LabelsPerPullRequest(PlanTest):
+    """Each merged pull request's label applies to its own commits only: a release run
+    that GitHub cancelled (a newer one was waiting) must not lose its release."""
+
+    def test_none_on_the_last_merge_does_not_hold_an_earlier_feature(self) -> None:
+        self.released()
+        feat = self.repo.commit("feat: earlier merge (#1)")
+        last = self.repo.commit("ci: later merge (#2)")
+        result = self.plan(commit_labels={feat: [], last: ["release:none"]})
+        self.assertTrue(result["release"])
+        self.assertEqual(result["version"], "1.3.0")
+
+    def test_a_held_feature_counts_when_another_merge_releases(self) -> None:
+        self.released()
+        held = self.repo.commit("feat: held back (#1)")
+        fix = self.repo.commit("fix: later (#2)")
+        result = self.plan(commit_labels={held: ["release:none"], fix: []})
+        self.assertEqual(result["version"], "1.3.0")
+        self.assertIn("held back", self.notes(result))
+
+    def test_only_held_merges_release_nothing(self) -> None:
+        self.released()
+        a = self.repo.commit("feat: one (#1)")
+        b = self.repo.commit("fix: two (#2)")
+        result = self.plan(commit_labels={a: ["release:none"], b: ["release:none"]})
+        self.assertFalse(result["release"])
+        self.assertIn("release:none", result["reason"])
+
+    def test_label_of_an_earlier_merge_counts(self) -> None:
+        self.released()
+        a = self.repo.commit("docs: words (#1)")
+        b = self.repo.commit("docs: more words (#2)")
+        result = self.plan(commit_labels={a: ["release:minor"], b: []})
+        self.assertEqual(result["version"], "1.3.0")
+
+    def test_head_labels_override_the_looked_up_ones(self) -> None:
+        self.released()
+        a = self.repo.commit("feat: x (#1)")
+        self.assertFalse(self.plan(["release:none"], commit_labels={a: []})["release"])
+
+    def test_head_labels_apply_to_the_head_merge_only(self) -> None:
+        self.released()
+        self.repo.commit("feat: earlier merge, its run was cancelled (#1)")
+        self.repo.commit("ci: this merge (#2)")
+        result = self.plan(["release:none"])
+        self.assertTrue(result["release"])
+        self.assertEqual(result["version"], "1.3.0")
+
+    def test_merge_commit_carries_its_branch_commits(self) -> None:
+        self.released()
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.repo.commit("feat: on the branch")
+        self.repo.git("checkout", "-q", "main")
+        self.repo.git("merge", "-q", "--no-ff", "topic", "-m", "Merge pull request #3")
+        merge = self.repo.git("rev-parse", "HEAD")
+        self.assertFalse(self.plan(commit_labels={merge: ["release:none"]})["release"])
+        self.assertEqual(self.plan(commit_labels={merge: []})["version"], "1.3.0")
+        self.assertEqual(self.plan(commit_labels={merge: ["release:major"]})["version"], "2.0.0")
+
+    def test_lists_the_merges_since_the_last_release(self) -> None:
+        self.released()
+        self.repo.git("checkout", "-q", "-b", "topic")
+        branch = self.repo.commit("feat: on the branch")
+        self.repo.git("checkout", "-q", "main")
+        fix = self.repo.commit("fix: direct")
+        self.repo.git("merge", "-q", "--no-ff", "topic", "-m", "Merge pull request #3")
+        merge = self.repo.git("rev-parse", "HEAD")
+        listed = subprocess.run(
+            [sys.executable, str(PLAN), "--repo-dir", str(self.repo.path), "--list-merges"],
+            check=True, capture_output=True, text=True).stdout.split()
+        self.assertEqual(listed, [merge, fix])
+        self.assertNotIn(branch, listed)
 
 
 class ReleaseAs(PlanTest):

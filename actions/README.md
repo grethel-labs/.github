@@ -17,9 +17,10 @@ Design: [`docs/superpowers/specs/2026-12-12-unified-release-design.md`](../docs/
 
 Only the subject line's type counts; with squash merges that is the pull request title.
 
-The merged pull request can steer it with a label:
+Each merged pull request can steer it with a label, for its own changes:
 
-- `release:none` merges without a release; its changes go out with the next one.
+- `release:none` merges without a release; its changes go out with the next release
+  another merge makes (and count for that version).
 - `release:patch`, `release:minor`, `release:major` ask for at least that bump.
   **`release:major` is the deliberate major release**: it also takes 0.x to 1.0.0.
 
@@ -109,7 +110,7 @@ Pin the actions by commit, with the version as a comment, like every other actio
 |---|---|---|
 | `tag-prefix` | `v` | `''` gives tags `1.2.3` and no major tag |
 | `first-version` | `0.1.0` | version of the first release |
-| `labels` | | JSON list instead of the merged pull request's labels (dry runs) |
+| `labels` | | JSON list instead of the labels of this commit's pull request (manual runs) |
 
 Outputs: `release`, `version`, `tag`, `previous-tag`, `major-tag`, `prerelease`,
 `notes`, `notes-file`, `reason`. Needs a checkout with `fetch-depth: 0`.
