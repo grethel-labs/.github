@@ -1,0 +1,215 @@
+name: Release publish
+description: >-
+  Publish a GitHub release for a version decided by release-plan: checksums, Sigstore
+  signatures, build provenance, the release itself and the floating major tag. Safe to
+  re-run: an existing release only gets its missing files. The job needs
+  `contents: write`, and for signing and provenance `id-token: write` and
+  `attestations: write`.
+
+inputs:
+  version:
+    description: Version X.Y.Z (release-plan output `version`).
+    required: true
+  tag:
+    description: Release tag (release-plan output `tag`).
+    required: true
+  major-tag:
+    description: Floating major tag to create or move to this release (release-plan output `major-tag`); empty for none.
+    default: ""
+  prerelease:
+    description: "`true` marks the release as a pre-release (release-plan output `prerelease`); otherwise it becomes latest."
+    default: "false"
+  notes:
+    description: Release notes in Markdown (release-plan output `notes`, from another job).
+    default: ""
+  notes-file:
+    description: Release notes file instead of `notes` (release-plan output `notes-file`, same job).
+    default: ""
+  files:
+    description: >-
+      Files to attach, one glob per line, relative to the workspace. Empty: a source
+      archive of the target commit (<repository>-<version>.tar.gz).
+    default: ""
+  title:
+    description: Release title. Default "<repository> <version>".
+    default: ""
+  target:
+    description: Commit the tag points to. Default the commit of this run.
+    default: ${{ github.sha }}
+  checksums:
+    description: "`true` writes SHA256SUMS over the attached files."
+    default: "true"
+  sign:
+    description: "`true` signs every attached file with Sigstore (keyless, this workflow's identity)."
+    default: "true"
+  attest:
+    description: "`true` creates build provenance for every attached file."
+    default: "true"
+  token:
+    description: "Token with `contents: write`."
+    default: ${{ github.token }}
+
+outputs:
+  url:
+    description: URL of the release.
+    value: ${{ steps.release.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Collect the release files
+      id: collect
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        FILES: ${{ inputs.files }}
+        TARGET: ${{ inputs.target }}
+        CHECKSUMS: ${{ inputs.checksums }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        dir="${RUNNER_TEMP}/release-files"
+        rm -rf "$dir" && mkdir -p "$dir"
+        if [ -z "${FILES//[[:space:]]/}" ]; then
+          name="${REPO#*/}"
+          name="${name##.}-${VERSION}"   # .github -> github-1.0.0: no hidden files
+          git archive --format=tar.gz --prefix="${name}/" -o "${dir}/${name}.tar.gz" "$TARGET"
+        else
+          shopt -s nullglob globstar
+          while IFS= read -r pattern; do
+            pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+            pattern="${pattern%"${pattern##*[![:space:]]}"}"
+            [ -n "$pattern" ] || continue
+            # shellcheck disable=SC2206 # the pattern is meant to expand
+            matches=( $pattern )
+            if [ "${#matches[@]}" -eq 0 ]; then
+              echo "::error title=Release publish::No file matches ${pattern}"
+              exit 1
+            fi
+            cp -- "${matches[@]}" "$dir/"
+          done <<< "$FILES"
+        fi
+        if [ "$CHECKSUMS" = true ]; then
+          (cd "$dir" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
+        fi
+        ls -l "$dir"
+        echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+
+    - name: Sign the release files (attempt 1)
+      id: sign1
+      if: inputs.sign == 'true'
+      continue-on-error: true
+      uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9 # v3.5.0
+      with:
+        inputs: ${{ steps.collect.outputs.dir }}/*
+        release-signing-artifacts: "false"
+    - name: Wait before signing again
+      if: inputs.sign == 'true' && steps.sign1.outcome == 'failure'
+      shell: bash
+      env:
+        DIR: ${{ steps.collect.outputs.dir }}
+      run: rm -f "$DIR"/*.sigstore.json && sleep 30
+    - name: Sign the release files (attempt 2)
+      id: sign2
+      if: inputs.sign == 'true' && steps.sign1.outcome == 'failure'
+      continue-on-error: true
+      uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9 # v3.5.0
+      with:
+        inputs: ${{ steps.collect.outputs.dir }}/*
+        release-signing-artifacts: "false"
+    - name: Wait before signing again
+      if: inputs.sign == 'true' && steps.sign1.outcome == 'failure' && steps.sign2.outcome == 'failure'
+      shell: bash
+      env:
+        DIR: ${{ steps.collect.outputs.dir }}
+      run: rm -f "$DIR"/*.sigstore.json && sleep 60
+    - name: Sign the release files (attempt 3)
+      id: sign3
+      if: inputs.sign == 'true' && steps.sign1.outcome == 'failure' && steps.sign2.outcome == 'failure'
+      continue-on-error: true
+      uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9 # v3.5.0
+      with:
+        inputs: ${{ steps.collect.outputs.dir }}/*
+        release-signing-artifacts: "false"
+    - name: Stop clearly if signing stayed unavailable
+      if: inputs.sign == 'true' && steps.sign1.outcome == 'failure' && steps.sign2.outcome == 'failure' && steps.sign3.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::error title=Signing service unavailable::Sigstore signing failed 3 times. Nothing was published; re-run this job, or the next release publishes these changes."
+        exit 1
+
+    - name: Build provenance (from the checksums)
+      if: inputs.attest == 'true' && inputs.checksums == 'true'
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-checksums: ${{ steps.collect.outputs.dir }}/SHA256SUMS
+    - name: Build provenance (from the files)
+      if: inputs.attest == 'true' && inputs.checksums != 'true'
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: ${{ steps.collect.outputs.dir }}/*
+
+    - name: Create the release
+      id: release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        DIR: ${{ steps.collect.outputs.dir }}
+        VERSION: ${{ inputs.version }}
+        TAG: ${{ inputs.tag }}
+        TARGET: ${{ inputs.target }}
+        TITLE: ${{ inputs.title }}
+        NOTES_FILE: ${{ inputs.notes-file }}
+        NOTES_TEXT: ${{ inputs.notes }}
+        PRERELEASE: ${{ inputs.prerelease }}
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        files=( "$DIR"/* )
+        notes="${NOTES_FILE:-${RUNNER_TEMP}/release-publish-notes.md}"
+        if [ -z "$NOTES_FILE" ]; then
+          if [ -z "$NOTES_TEXT" ]; then
+            echo "::error title=Release publish::Give notes or notes-file."
+            exit 1
+          fi
+          printf '%s\n' "$NOTES_TEXT" > "$notes"
+        fi
+        if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+          have="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
+          missing=()
+          for f in "${files[@]}"; do
+            grep -qxF -- "$(basename "$f")" <<< "$have" || missing+=( "$f" )
+          done
+          echo "Release ${TAG} exists; adding ${#missing[@]} missing file(s)."
+          if [ "${#missing[@]}" -gt 0 ]; then
+            gh release upload "$TAG" "${missing[@]}" --repo "$REPO"
+          fi
+        else
+          if [ "$PRERELEASE" = true ]; then kind=( --prerelease --latest=false ); else kind=( --latest ); fi
+          gh release create "$TAG" "${files[@]}" --repo "$REPO" --target "$TARGET" \
+            --title "${TITLE:-${REPO#*/} ${VERSION}}" --notes-file "$notes" "${kind[@]}"
+        fi
+        url="$(gh release view "$TAG" --repo "$REPO" --json url --jq .url)"
+        echo "url=${url}" >> "$GITHUB_OUTPUT"
+        echo "Published [${TAG}](${url})." >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Move the major tag
+      if: inputs.major-tag != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        TAG: ${{ inputs.tag }}
+        MAJOR: ${{ inputs.major-tag }}
+      run: |
+        set -euo pipefail
+        sha="$(gh api "repos/${REPO}/commits/${TAG}" --jq .sha)"
+        if gh api "repos/${REPO}/git/ref/tags/${MAJOR}" > /dev/null 2>&1; then
+          gh api -X PATCH "repos/${REPO}/git/refs/tags/${MAJOR}" -f sha="$sha" -F force=true > /dev/null
+          echo "Moved ${MAJOR} to ${TAG} (${sha})."
+        else
+          gh api -X POST "repos/${REPO}/git/refs" -f ref="refs/tags/${MAJOR}" -f sha="$sha" > /dev/null
+          echo "Created ${MAJOR} at ${TAG} (${sha})."
+        fi
+        echo "${MAJOR} now points to ${TAG}." >> "$GITHUB_STEP_SUMMARY"
