@@ -1,0 +1,93 @@
+name: Release plan
+description: >-
+  Decide from the Conventional Commits since the last release tag (and the labels of
+  the merged pull request) whether this push to main makes a release, and which
+  version. Needs a checkout with full history and tags (fetch-depth 0).
+
+inputs:
+  tag-prefix:
+    description: Prefix of release tags. `v` gives v1.2.3 and the major tag v1; empty gives 1.2.3 and no major tag.
+    default: v
+  first-version:
+    description: Version of the first release when no release tag exists yet.
+    default: 0.1.0
+  labels:
+    description: >-
+      JSON list of labels to use instead of the merged pull request's (for a dry run).
+      Empty: on a push, the labels of the pull request that brought the commit.
+    default: ""
+  token:
+    description: Token to read the pull request of the pushed commit.
+    default: ${{ github.token }}
+
+outputs:
+  release:
+    description: "`true` when this run should publish a release."
+    value: ${{ steps.plan.outputs.release }}
+  version:
+    description: The new version (X.Y.Z); without a release the current one, or empty.
+    value: ${{ steps.plan.outputs.version }}
+  tag:
+    description: The release tag, such as v1.2.3.
+    value: ${{ steps.plan.outputs.tag }}
+  previous-tag:
+    description: The last release tag, or empty.
+    value: ${{ steps.plan.outputs.previous-tag }}
+  major-tag:
+    description: The floating major tag, such as v1; empty with an empty prefix.
+    value: ${{ steps.plan.outputs.major-tag }}
+  prerelease:
+    description: "`true` for versions before 1.0.0."
+    value: ${{ steps.plan.outputs.prerelease }}
+  notes-file:
+    description: Path of the release notes (Markdown).
+    value: ${{ steps.plan.outputs.notes-file }}
+  notes:
+    description: The release notes as text, for a publish job on another runner.
+    value: ${{ steps.plan.outputs.notes }}
+  reason:
+    description: One line on why there is or is not a release.
+    value: ${{ steps.plan.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GIVEN_LABELS: ${{ inputs.labels }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+        FIRST_VERSION: ${{ inputs.first-version }}
+        EVENT: ${{ github.event_name }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          echo "::error title=Release plan::The checkout is shallow. Use actions/checkout with fetch-depth: 0."
+          exit 1
+        fi
+        labels='[]'
+        if [ -n "$GIVEN_LABELS" ]; then
+          labels="$GIVEN_LABELS"
+        elif [ "$EVENT" = push ]; then
+          if ! labels="$(gh api "repos/${REPO}/commits/${SHA}/pulls" \
+                --jq '[.[] | select(.merged_at != null) | .labels[].name]')"; then
+            echo "::warning title=Release plan::Could not read the pull request of ${SHA}; deciding from the commits alone."
+            labels='[]'
+          fi
+        fi
+        echo "Labels of the merged pull request: ${labels}"
+        python3 -I "${GITHUB_ACTION_PATH}/plan.py" --repo-dir . \
+          --tag-prefix "$TAG_PREFIX" --first-version "$FIRST_VERSION" \
+          --labels "$labels" --out-dir "${RUNNER_TEMP}/release-plan" > "${RUNNER_TEMP}/release-plan.json"
+        python3 -I - "${RUNNER_TEMP}/release-plan.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+        import json, sys
+        r = json.load(open(sys.argv[1]))
+        head = f"Release {r['tag']}" if r["release"] else "No release"
+        print(f"### {head}\n\n{r['reason']}\n")
+        if r["release"]:
+            print(open(r["notes_file"]).read())
+        PY
+        cat "${RUNNER_TEMP}/release-plan.json"

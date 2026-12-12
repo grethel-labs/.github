@@ -1,0 +1,27 @@
+name: Check actions
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Release actions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools for the static checks
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq python3-yaml shellcheck
+      - name: Tests (rules, notes, workflow checks)
+        env:
+          CHECK_TOOLS_REQUIRED: "1"
+        run: python3 -m unittest discover -s tests -v
